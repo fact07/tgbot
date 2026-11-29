@@ -7,9 +7,14 @@ from telegram.ext import ApplicationBuilder, MessageHandler, filters
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 GEMINI_KEY = os.environ["GEMINI_KEY"]
 GROUP_LINK = os.environ["GROUP_LINK"]
-MODEL = "gemini-2.5-flash"
+MODEL = os.environ.get("MODEL", "gemini-2.5-flash")
 
-client = genai.Client(api_key=GEMINI_KEY)
+# Dono tarah ke key types ke liye client try karte hain
+clients = [genai.Client(api_key=GEMINI_KEY)]
+try:
+    clients.append(genai.Client(vertexai=True, api_key=GEMINI_KEY))
+except Exception as e:
+    print("Vertex client skip:", repr(e), flush=True)
 
 SYSTEM = """Tu ek friendly dost hai jo Hinglish me baat karta hai.
 Ladke-ladkiyon ki problems (padhai, career, stress, dosti) ko
@@ -35,21 +40,29 @@ def keep_alive():
 
 
 def ask(history):
-    r = client.models.generate_content(
-        model=MODEL,
-        contents=history,
-        config=types.GenerateContentConfig(
-            system_instruction=SYSTEM, max_output_tokens=500
-        ),
-    )
-    return r.text
+    errors = []
+    for c in clients:
+        try:
+            r = c.models.generate_content(
+                model=MODEL,
+                contents=history,
+                config=types.GenerateContentConfig(
+                    system_instruction=SYSTEM, max_output_tokens=500
+                ),
+            )
+            return r.text or "Hmm, kuch samajh nahi aaya bhai, dobara bol? 😅"
+        except Exception as e:
+            errors.append(repr(e))
+            print("GEMINI ERROR:", repr(e), flush=True)
+    raise RuntimeError(" | ".join(errors))
 
 
 async def reply(update, ctx):
     msg = update.message
     if not msg or not msg.text:
         return
-    if msg.chat.type != "private":
+    is_private = msg.chat.type == "private"
+    if not is_private:
         mentioned = f"@{ctx.bot.username}" in msg.text
         r = msg.reply_to_message
         replied = r and r.from_user and r.from_user.id == ctx.bot.id
@@ -60,9 +73,12 @@ async def reply(update, ctx):
     h.append({"role": "user", "parts": [{"text": msg.text}]})
     try:
         text = await asyncio.to_thread(ask, h)
-    except Exception:
+    except Exception as e:
         h.pop()
-        await msg.reply_text("Bhai thodi der baad try kar 😅")
+        note = "Bhai thodi der baad try kar 😅"
+        if is_private:
+            note += f"\n\n(debug: {str(e)[:350]})"
+        await msg.reply_text(note)
         return
     h.append({"role": "model", "parts": [{"text": text}]})
     if len(h) > 10:

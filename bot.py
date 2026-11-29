@@ -1,4 +1,4 @@
-import os, asyncio, threading
+import os, time, asyncio, threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from google import genai
 from google.genai import types
@@ -7,14 +7,13 @@ from telegram.ext import ApplicationBuilder, MessageHandler, filters
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 GEMINI_KEY = os.environ["GEMINI_KEY"]
 GROUP_LINK = os.environ["GROUP_LINK"]
-MODEL = os.environ.get("MODEL", "gemini-2.5-flash")
 
-# Dono tarah ke key types ke liye client try karte hain
-clients = [genai.Client(api_key=GEMINI_KEY)]
-try:
-    clients.append(genai.Client(vertexai=True, api_key=GEMINI_KEY))
-except Exception as e:
-    print("Vertex client skip:", repr(e), flush=True)
+# Pehla model MODEL variable se, baaki backup agar pehla busy/band ho
+MAIN_MODEL = os.environ.get("MODEL", "gemini-3.8-flash")
+BACKUPS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.6-flash"]
+MODELS = [MAIN_MODEL] + [m for m in BACKUPS if m != MAIN_MODEL]
+
+client = genai.Client(api_key=GEMINI_KEY)
 
 SYSTEM = """Tu ek friendly dost hai jo Hinglish me baat karta hai.
 Ladke-ladkiyon ki problems (padhai, career, stress, dosti) ko
@@ -41,19 +40,25 @@ def keep_alive():
 
 def ask(history):
     errors = []
-    for c in clients:
-        try:
-            r = c.models.generate_content(
-                model=MODEL,
-                contents=history,
-                config=types.GenerateContentConfig(
-                    system_instruction=SYSTEM, max_output_tokens=500
-                ),
-            )
-            return r.text or "Hmm, kuch samajh nahi aaya bhai, dobara bol? 😅"
-        except Exception as e:
-            errors.append(repr(e))
-            print("GEMINI ERROR:", repr(e), flush=True)
+    for model in MODELS:
+        for attempt in range(2):
+            try:
+                r = client.models.generate_content(
+                    model=model,
+                    contents=history,
+                    config=types.GenerateContentConfig(
+                        system_instruction=SYSTEM, max_output_tokens=500
+                    ),
+                )
+                return r.text or "Hmm, samajh nahi aaya bhai, dobara bol? 😅"
+            except Exception as e:
+                err = repr(e)
+                print(f"GEMINI ERROR [{model}]:", err, flush=True)
+                errors.append(f"{model}: {err[:120]}")
+                if "503" in err or "UNAVAILABLE" in err:
+                    time.sleep(1.5)  # busy hai, ek baar phir try
+                    continue
+                break  # 404/429 etc: agle model pe jao
     raise RuntimeError(" | ".join(errors))
 
 
